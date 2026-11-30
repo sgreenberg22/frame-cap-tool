@@ -3,6 +3,7 @@ import { createRenderer, disableWebGL2, supportsWebGL2 } from '../lib/gl'
 import { explainDecodeFailure, sniffCodec } from '../lib/codec'
 import { rgbToHex, toCssFilter } from '../lib/filters'
 import { readPixel } from '../lib/analysis'
+import { FULL, zoomFromBox, zoomRect, zoomTarget } from '../lib/zoom'
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 
@@ -37,6 +38,9 @@ const Player = forwardRef(function Player(
     onVideoError,
     flashKey,
     titles,
+    zooms,
+    zoomEdit,
+    onZoomPick,
   },
   ref,
 ) {
@@ -68,8 +72,68 @@ const Player = forwardRef(function Player(
   const [cue, setCue] = useState('')
   const [draft, setDraft] = useState(null)
   const [flash, setFlash] = useState(false)
+  const [marquee, setMarquee] = useState(null)
+  const fxRef = useRef(null)
+  const measureRef = useRef(null)
+  const fxRect = useRef(FULL)
+  // While aiming a zoom the whole frame is shown, so there is something to aim at.
+  const effects = tool === 'zoomfx' ? null : zooms
+  const base = roi || FULL
+  const fxMax = (effects || []).reduce((m, z) => Math.max(m, z.scale), 1)
   const stateRef = useRef({})
-  stateRef.current = { filters, lut, view, split: compareHold ? 1 : split, zoom, pan, rotate, flipH, flipV }
+  stateRef.current = { filters, lut, view, split: compareHold ? 1 : split, zoom, pan, rotate, flipH, flipV, effects, base, fxMax }
+
+  /** Move the picture to match the zoom effects at the current time. Runs per frame, outside React. */
+  const applyFx = useCallback(() => {
+    const v = videoRef.current
+    if (!v) return
+    const { effects: list, base: b } = stateRef.current
+    const r = list?.length ? zoomRect(list, v.currentTime, b) : b
+    fxRect.current = r
+    const s = b.w / r.w
+    const moved = s > 1.0001
+    const transform = moved
+      ? `translate(${(b.x + b.w / 2 - 0.5) * 100}%, ${(b.y + b.h / 2 - 0.5) * 100}%) scale(${s}) translate(${(0.5 - r.x - r.w / 2) * 100}%, ${(0.5 - r.y - r.h / 2) * 100}%)`
+      : ''
+    // With a crop region, keep the zoomed picture inside it.
+    const clip = moved ? `inset(${r.y * 100}% ${(1 - r.x - r.w) * 100}% ${(1 - r.y - r.h) * 100}% ${r.x * 100}%)` : ''
+    for (const el of [fxRef.current, measureRef.current]) {
+      if (!el) continue
+      el.style.transform = transform
+      el.style.clipPath = clip
+    }
+  }, [])
+
+  const clampPan = useCallback((p, z) => {
+    const st = stageRef.current
+    const fr = frameRef.current
+    if (!st || !fr || z <= 1) return { x: 0, y: 0 }
+    const swapped = stateRef.current.rotate % 180 !== 0
+    const w = swapped ? fr.offsetHeight : fr.offsetWidth
+    const h = swapped ? fr.offsetWidth : fr.offsetHeight
+    const mx = Math.max(0, (w * z - st.clientWidth) / 2)
+    const my = Math.max(0, (h * z - st.clientHeight) / 2)
+    return { x: clamp(p.x, -mx, mx), y: clamp(p.y, -my, my) }
+  }, [])
+
+  /** Zoom the view, keeping the point (cx, cy) from the stage centre fixed. */
+  const zoomTo = useCallback(
+    (next, cx = 0, cy = 0) => {
+      const z = stateRef.current.zoom
+      const nz = clamp(next, 1, 16)
+      const p = stateRef.current.pan
+      const np = clampPan({ x: cx - ((cx - p.x) * nz) / z, y: cy - ((cy - p.y) * nz) / z }, nz)
+      stateRef.current.zoom = nz
+      stateRef.current.pan = np
+      setZoom(nz)
+      setPan(np)
+    },
+    [clampPan],
+  )
+  const resetView = useCallback(() => {
+    setZoom(1)
+    setPan({ x: 0, y: 0 })
+  }, [])
 
   useImperativeHandle(
     ref,
@@ -77,14 +141,21 @@ const Player = forwardRef(function Player(
       video: () => videoRef.current,
       canvas: () => (glReady ? canvasRef.current : null),
       stage: () => stageRef.current,
-      resetView: () => {
-        setZoom(1)
-        setPan({ x: 0, y: 0 })
-      },
+      resetView,
       setZoom: (z) => setZoom(clamp(z, 0.25, 16)),
+      zoomBy: (f) => zoomTo(stateRef.current.zoom * f),
+      /** What the player is looking at, as zoom effect settings; null when not zoomed in. */
+      viewRegion: () => {
+        const st = stageRef.current?.getBoundingClientRect()
+        if (!st || stateRef.current.zoom <= 1.01) return null
+        const n = toNormRef.current(st.left + st.width / 2, st.top + st.height / 2)
+        if (!n) return null
+        const scale = (stateRef.current.zoom * stateRef.current.base.w) / fxRect.current.w
+        return { x: clamp(n.x, 0, 1), y: clamp(n.y, 0, 1), scale: Math.round(clamp(scale, 1.1, 8) * 10) / 10 }
+      },
       zoom,
     }),
-    [glReady, zoom],
+    [glReady, zoom, zoomTo, resetView],
   )
 
   // Renderer lifecycle
@@ -111,7 +182,7 @@ const Player = forwardRef(function Player(
     const { filters: f, lut: l, view: vw, split: sp } = stateRef.current
     const fs = frameRef.current
     const dpr = Math.min(2, window.devicePixelRatio || 1)
-    const dispW = (fs?.offsetWidth || v.videoWidth) * dpr * stateRef.current.zoom
+    const dispW = (fs?.offsetWidth || v.videoWidth) * dpr * stateRef.current.zoom * stateRef.current.fxMax
     const scale = Math.min(1, dispW / v.videoWidth)
     const w = Math.max(2, Math.round(v.videoWidth * scale))
     const h = Math.max(2, Math.round(v.videoHeight * scale))
@@ -205,7 +276,29 @@ const Player = forwardRef(function Player(
   useEffect(() => {
     const id = requestAnimationFrame(() => draw(false))
     return () => cancelAnimationFrame(id)
-  }, [filters, lut, view, split, compareHold, zoom, frameSize, draw])
+  }, [filters, lut, view, split, compareHold, zoom, fxMax, frameSize, draw])
+
+  // Zoom effect preview: follow the playhead while playing, and update on seeks and edits.
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    let raf = 0
+    const loop = () => {
+      applyFx()
+      if (!v.paused) raf = requestAnimationFrame(loop)
+    }
+    const kick = () => {
+      cancelAnimationFrame(raf)
+      loop()
+    }
+    const events = ['play', 'pause', 'seeking', 'seeked', 'timeupdate', 'loadeddata']
+    events.forEach((e) => v.addEventListener(e, kick))
+    kick()
+    return () => {
+      cancelAnimationFrame(raf)
+      events.forEach((e) => v.removeEventListener(e, kick))
+    }
+  }, [source?.id, zooms, tool, roi, measure, applyFx])
 
   // Source binding (file URL, remote URL, or live stream)
   useEffect(() => {
@@ -279,6 +372,9 @@ const Player = forwardRef(function Player(
     return () => ro.disconnect()
   }, [aspect, rotate])
 
+  // Keep the view in bounds when the stage changes size (fullscreen, window resize, rotation)
+  useEffect(() => setPan((p) => clampPan(p, stateRef.current.zoom)), [frameSize, rotate, clampPan])
+
   // Captions (rendered by us, since the video itself sits under the GL canvas)
   useEffect(() => {
     const v = videoRef.current
@@ -323,10 +419,20 @@ const Player = forwardRef(function Player(
       let y = ry / fr.offsetHeight + 0.5
       if (flipH) x = 1 - x
       if (flipV) y = 1 - y
+      // Undo any zoom effect currently applied to the picture
+      const b = stateRef.current.base
+      const fx = fxRect.current
+      if (fx.w < b.w - 1e-6) {
+        x = fx.x + fx.w / 2 + (x - b.x - b.w / 2) * (fx.w / b.w)
+        y = fx.y + fx.h / 2 + (y - b.y - b.h / 2) * (fx.h / b.h)
+      }
       return { x, y, inside: x >= 0 && x <= 1 && y >= 0 && y <= 1 }
     },
     [pan, zoom, rotate, flipH, flipV],
   )
+
+  const toNormRef = useRef(toNorm)
+  toNormRef.current = toNorm
 
   const pickPixel = useCallback(
     (n) => {
@@ -355,6 +461,20 @@ const Player = forwardRef(function Player(
       clearTimeout(longPress.current)
       const [a, b] = [...pointers.current.values()]
       gesture.current = { type: 'pinch', dist: Math.hypot(a.x - b.x, a.y - b.y), zoom, pan: { ...pan }, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
+      setDraft(null)
+      setMarquee(null)
+      return
+    }
+    if (tool === 'zoombox' && e.button !== 1) {
+      const r = stageRef.current.getBoundingClientRect()
+      const at = { x: e.clientX - r.left, y: e.clientY - r.top }
+      gesture.current = { type: 'zoombox', start: at }
+      setMarquee({ ...at, w: 0, h: 0 })
+      return
+    }
+    if (tool === 'zoomfx' && n && e.button !== 1) {
+      gesture.current = { type: 'zoomfx', start: n }
+      setDraft({ x: n.x, y: n.y, w: 0, h: 0 })
       return
     }
     if (tool === 'roi' && n) {
@@ -407,16 +527,28 @@ const Player = forwardRef(function Player(
       const [a, b] = [...pointers.current.values()]
       const d = Math.hypot(a.x - b.x, a.y - b.y)
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
-      setZoom(clamp((g.zoom * d) / (g.dist || 1), 1, 16))
-      setPan({ x: g.pan.x + mid.x - g.mid.x, y: g.pan.y + mid.y - g.mid.y })
+      const nz = clamp((g.zoom * d) / (g.dist || 1), 1, 16)
+      const r = stageRef.current.getBoundingClientRect()
+      // Keep the content under the fingers' midpoint in place
+      const from = { x: g.mid.x - r.left - r.width / 2, y: g.mid.y - r.top - r.height / 2 }
+      const to = { x: mid.x - r.left - r.width / 2, y: mid.y - r.top - r.height / 2 }
+      setZoom(nz)
+      setPan(clampPan({ x: to.x - ((from.x - g.pan.x) * nz) / g.zoom, y: to.y - ((from.y - g.pan.y) * nz) / g.zoom }, nz))
     } else if (g.type === 'pan') {
-      setPan({ x: g.pan.x + e.clientX - g.x, y: g.pan.y + e.clientY - g.y })
-    } else if (g.type === 'roi') {
+      setPan(clampPan({ x: g.pan.x + e.clientX - g.x, y: g.pan.y + e.clientY - g.y }, zoom))
+    } else if (g.type === 'zoombox') {
+      const r = stageRef.current.getBoundingClientRect()
+      const x = clamp(e.clientX - r.left, 0, r.width)
+      const y = clamp(e.clientY - r.top, 0, r.height)
+      g.box = { x: Math.min(x, g.start.x), y: Math.min(y, g.start.y), w: Math.abs(x - g.start.x), h: Math.abs(y - g.start.y) }
+      setMarquee(g.box)
+    } else if (g.type === 'roi' || g.type === 'zoomfx') {
       const n = toNorm(e.clientX, e.clientY)
       if (!n) return
       const x = clamp(Math.min(n.x, g.start.x), 0, 1),
         y = clamp(Math.min(n.y, g.start.y), 0, 1)
-      setDraft({ x, y, w: clamp(Math.max(n.x, g.start.x), 0, 1) - x, h: clamp(Math.max(n.y, g.start.y), 0, 1) - y })
+      g.box = { x, y, w: clamp(Math.max(n.x, g.start.x), 0, 1) - x, h: clamp(Math.max(n.y, g.start.y), 0, 1) - y }
+      setDraft(g.box)
     } else if (g.type === 'measure') {
       const n = toNorm(e.clientX, e.clientY)
       if (n) setDraft({ x1: g.start.x, y1: g.start.y, x2: clamp(n.x, 0, 1), y2: clamp(n.y, 0, 1) })
@@ -444,20 +576,30 @@ const Player = forwardRef(function Player(
     if (g.type === 'measure' && draft) {
       setMeasure?.(tool, draft)
     }
+    if (g.type === 'zoombox') {
+      const st = stageRef.current
+      const box = g.box
+      if (box && box.w > 12 && box.h > 12) {
+        // Fit the dragged box to the stage
+        const nz = clamp(zoom * Math.min(st.clientWidth / box.w, st.clientHeight / box.h), 1, 16)
+        const cx = box.x + box.w / 2 - st.clientWidth / 2
+        const cy = box.y + box.h / 2 - st.clientHeight / 2
+        setZoom(nz)
+        setPan(clampPan({ x: ((pan.x - cx) * nz) / zoom, y: ((pan.y - cy) * nz) / zoom }, nz))
+      } else zoomTo(zoom * 2, g.start.x - st.clientWidth / 2, g.start.y - st.clientHeight / 2)
+      setTool('none')
+      setMarquee(null)
+    }
+    if (g.type === 'zoomfx' && e.type !== 'pointercancel') onZoomPick?.(zoomFromBox(g.box || { ...g.start, w: 0, h: 0 }, base))
     setDraft(null)
   }
 
   function onWheel(e) {
-    if (!(e.ctrlKey || e.metaKey || e.altKey)) return
+    // Plain scrolling moves the page until the view is zoomed (or fullscreen).
+    if (!source || !(e.ctrlKey || e.metaKey || e.altKey || zoom > 1 || document.fullscreenElement)) return
     e.preventDefault()
-    const factor = Math.exp(-e.deltaY * 0.0025)
-    const nz = clamp(zoom * factor, 1, 16)
     const r = stageRef.current.getBoundingClientRect()
-    const cx = e.clientX - (r.left + r.width / 2)
-    const cy = e.clientY - (r.top + r.height / 2)
-    // Keep the point under the cursor fixed
-    setPan((p) => (nz === 1 ? { x: 0, y: 0 } : { x: cx - ((cx - p.x) * nz) / zoom, y: cy - ((cy - p.y) * nz) / zoom }))
-    setZoom(nz)
+    zoomTo(zoom * Math.exp(-e.deltaY * 0.0025), e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2))
   }
 
   useEffect(() => {
@@ -470,10 +612,17 @@ const Player = forwardRef(function Player(
   const swap = rotate % 180 !== 0
   const transform = `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotate}deg) scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1})`
   const fallbackCss = !glReady ? toCssFilter(filters) : 'none'
-  const shownRoi = draft && 'w' in draft ? draft : roi
+  const aiming = tool === 'zoomfx'
+  const shownRoi = !aiming && draft && 'w' in draft ? draft : roi
+  const aimBox = aiming ? (draft && draft.w > 0 ? draft : zoomEdit ? zoomTarget(zoomEdit, base) : null) : null
   const shownMeasure = draft && 'x1' in draft ? draft : null
-  const cursor =
-    tool === 'roi' || tool === 'measure' || tool === 'calibrate' ? 'crosshair' : tool === 'inspect' || tool === 'wb' ? 'copy' : zoom > 1 ? 'grab' : 'default'
+  const cursor = ['roi', 'measure', 'calibrate', 'zoombox', 'zoomfx'].includes(tool)
+    ? 'crosshair'
+    : tool === 'inspect' || tool === 'wb'
+      ? 'copy'
+      : zoom > 1
+        ? 'grab'
+        : 'default'
 
   return (
     <div
@@ -486,43 +635,43 @@ const Player = forwardRef(function Player(
       onPointerCancel={onPointerUp}
       onPointerLeave={() => setReadout(null)}
       onDoubleClick={() => {
-        if (zoom !== 1) {
-          setZoom(1)
-          setPan({ x: 0, y: 0 })
-        }
+        // In fullscreen a double-click plays and pauses, so leave the view alone there.
+        if (zoom !== 1 && tool === 'none' && !document.fullscreenElement) resetView()
       }}
     >
       <div ref={frameRef} className="frame" style={{ width: frameSize.w || '100%', height: frameSize.h || '100%', transform }}>
-        <video
-          ref={videoRef}
-          playsInline
-          preload="auto"
-          style={{ filter: fallbackCss, opacity: glReady ? 0.001 : 1 }}
-          onError={() => {
-            onVideoError?.(videoRef.current?.error)
-            reportDecodeFailure()
-          }}
-          onPlay={() => onVideoEvent?.('play')}
-          onPause={() => onVideoEvent?.('pause')}
-          onLoadedMetadata={() => {
-            // Chrome without the HEVC codec reads the duration and audio but has no picture
-            // (videoWidth 0) and never fires an error. Treat that as a decode failure too.
-            if (videoRef.current?.videoWidth) setDecodeError(null)
-            else if (source?.kind === 'file' && !source.stream) {
-              clearTimeout(noPictureTimer.current)
-              noPictureTimer.current = setTimeout(() => {
-                if (videoRef.current && !videoRef.current.videoWidth) reportDecodeFailure()
-              }, 1200)
-            }
-            onVideoEvent?.('loadedmetadata')
-          }}
-          onRateChange={() => onVideoEvent?.('ratechange')}
-          onVolumeChange={() => onVideoEvent?.('volumechange')}
-          onEnded={() => onVideoEvent?.('ended')}
-          onDurationChange={() => onVideoEvent?.('durationchange')}
-        />
-        {glOk && <canvas ref={canvasRef} className="glcanvas" aria-hidden="true" style={{ display: glReady ? 'block' : 'none' }} />}
-        {onionUrl && <img className="onion" src={onionUrl} alt="" style={{ opacity: onionOpacity }} />}
+        <div ref={fxRef} className="fx">
+          <video
+            ref={videoRef}
+            playsInline
+            preload="auto"
+            style={{ filter: fallbackCss, opacity: glReady ? 0.001 : 1 }}
+            onError={() => {
+              onVideoError?.(videoRef.current?.error)
+              reportDecodeFailure()
+            }}
+            onPlay={() => onVideoEvent?.('play')}
+            onPause={() => onVideoEvent?.('pause')}
+            onLoadedMetadata={() => {
+              // Chrome without the HEVC codec reads the duration and audio but has no picture
+              // (videoWidth 0) and never fires an error. Treat that as a decode failure too.
+              if (videoRef.current?.videoWidth) setDecodeError(null)
+              else if (source?.kind === 'file' && !source.stream) {
+                clearTimeout(noPictureTimer.current)
+                noPictureTimer.current = setTimeout(() => {
+                  if (videoRef.current && !videoRef.current.videoWidth) reportDecodeFailure()
+                }, 1200)
+              }
+              onVideoEvent?.('loadedmetadata')
+            }}
+            onRateChange={() => onVideoEvent?.('ratechange')}
+            onVolumeChange={() => onVideoEvent?.('volumechange')}
+            onEnded={() => onVideoEvent?.('ended')}
+            onDurationChange={() => onVideoEvent?.('durationchange')}
+          />
+          {glOk && <canvas ref={canvasRef} className="glcanvas" aria-hidden="true" style={{ display: glReady ? 'block' : 'none' }} />}
+          {onionUrl && <img className="onion" src={onionUrl} alt="" style={{ opacity: onionOpacity }} />}
+        </div>
         <svg className="overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
           {overlays.thirds &&
             [33.333, 66.666].map((p) => (
@@ -559,6 +708,9 @@ const Player = forwardRef(function Player(
               <rect x={shownRoi.x * 100} y={shownRoi.y * 100} width={shownRoi.w * 100} height={shownRoi.h * 100} />
             </g>
           )}
+          {aimBox && <rect className="zoom-aim" x={aimBox.x * 100} y={aimBox.y * 100} width={aimBox.w * 100} height={aimBox.h * 100} />}
+        </svg>
+        <svg ref={measureRef} className="overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
           {[...(measure?.lines || []), ...(shownMeasure ? [shownMeasure] : [])].map((l, i) => (
             <line key={'m' + i} className={`measure ${l.ref ? 'ref' : ''}`} x1={l.x1 * 100} y1={l.y1 * 100} x2={l.x2 * 100} y2={l.y2 * 100} />
           ))}
@@ -611,7 +763,40 @@ const Player = forwardRef(function Player(
           {rgbToHex(...readout.px)} · {readout.px.join(', ')}
         </div>
       )}
-      {zoom !== 1 && <div className="zoom-chip">{Math.round(zoom * 100)}% · double-click to reset</div>}
+      {marquee && <div className="zoom-marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h }} />}
+      {source && !decodeError && (
+        <div
+          className="view-zoom"
+          role="group"
+          aria-label="View zoom"
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className={tool === 'zoombox' ? 'on' : ''}
+            aria-pressed={tool === 'zoombox'}
+            aria-label="Zoom to an area"
+            title="Zoom to an area: drag a box on the video (Z)"
+            onClick={() => setTool(tool === 'zoombox' ? 'none' : 'zoombox')}
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="M10.5 10.5 14 14M5 7h4M7 5v4" />
+            </svg>
+          </button>
+          <button type="button" aria-label="Zoom out" title="Zoom out (-)" disabled={zoom <= 1} onClick={() => zoomTo(zoom / 1.5)}>
+            −
+          </button>
+          <button type="button" className="level" aria-label="Reset zoom" title="Reset zoom (0)" disabled={zoom === 1} onClick={resetView}>
+            {Math.round(zoom * 100)}%
+          </button>
+          <button type="button" aria-label="Zoom in" title="Zoom in (+)" disabled={zoom >= 16} onClick={() => zoomTo(zoom * 1.5)}>
+            ＋
+          </button>
+        </div>
+      )}
     </div>
   )
 })

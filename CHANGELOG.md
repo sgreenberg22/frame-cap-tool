@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Zoom effects** (Video → Zoom). Add a zoom at the playhead, drag a box on the video to aim it, set timing, amount and easing, or turn the current view into a zoom. Included in the preview, captures, GIFs sampled from the video and video export.
+- **GIF zooms** (Animate → Zooms). Add zooms to animations made from frames, aimed on a preview frame.
+- **View zoom.** On-video zoom buttons, drag-a-box zoom (Z), + / - keys, works while playing, paused or fullscreen. Panning now stays within the picture.
 - **Animation studio** (`/animate`, "Animate" in the menu). Build an animation from scratch: draw frames (pen, eraser, line, rectangle, ellipse, paint bucket) with a ghost of the previous frame, add photos (including HEIC), animated GIFs, frames you captured in the Studio, or a section of a video clip. Reorder, duplicate, reverse or ping-pong frames, set per-frame timing, preview with playback, then export a GIF (colours, dithering, optimise, size, repeat) or APNG. Frames are kept while you move between pages (not after a reload).
 
 - **Photo editor page** (`/photo`, "Photo" in the menu). Open a picture straight in the editor with no video: choose, drop or paste JPG, PNG, WebP, GIF, AVIF or **iPhone HEIC** (decoded on-device with a lazy, self-hosted libheif build; the CSP gained `'wasm-unsafe-eval'` for it). Select a **Live Photo's** still and its `.MOV` together and they are paired; the motion clip can be opened in the Studio from the photo card. A lone video dropped there opens in the Studio.

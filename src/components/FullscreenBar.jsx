@@ -91,7 +91,7 @@ export default function FullscreenBar({
     const host = root.current?.parentElement
     if (!host) return
     const onDbl = (e) => {
-      if (e.target.closest?.('.fs-bar button, .fs-bar input, .fs-drawer, .fs-strip')) return
+      if (e.target.closest?.('.fs-bar button, .fs-bar input, .fs-drawer, .fs-strip, .view-zoom')) return
       const r = host.getBoundingClientRect()
       const x = (e.clientX - r.left) / r.width
       let kind = 'play'

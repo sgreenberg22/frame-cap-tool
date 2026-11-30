@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../state/store'
 import { useT } from '../lib/i18n'
 import Slider from './Slider'
+import ZoomFields from './ZoomFields'
+import ZoomPicker from './ZoomPicker'
+import { newZoom, zoomRect } from '../lib/zoom'
 import { GIF_QUALITY_PRESETS, GIF_SIZE_PRESETS, LIMITS } from '../lib/config'
 import { sampleTimes } from '../lib/batch'
 import { blobToDrawable, drawLabel, seekVideo } from '../lib/capture'
@@ -71,6 +74,8 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
   const [status, setStatus] = useState({ busy: false, p: 0, label: '' })
   const [result, setResult] = useState(null) // {blob, url, kind, name}
   const [warn, setWarn] = useState('')
+  const [zooms, setZooms] = useState([])
+  const [zoomId, setZoomId] = useState(null)
   const workerRef = useRef(null)
   const cancelRef = useRef(false)
   const dragFrom = useRef(null)
@@ -91,6 +96,16 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
   const estimate = outW ? estimateGifBytes({ width: outW, height: outH, frames: totalFrames, colors: o.colors, optimize: o.optimize, dither: o.dither }) : 0
   const memBytes = outW * outH * 4 * totalFrames * 2
   const totalMs = arranged.reduce((a, f) => a + f.delay, 0)
+  const zoomSel = zooms.find((z) => z.id === zoomId) || null
+  // The frame on screen when the selected zoom is fully in, used to aim it
+  const aimFrame = useMemo(() => {
+    if (!zoomSel) return null
+    const at = Math.min((zoomSel.start + zoomSel.end) / 2, zoomSel.start + zoomSel.ramp) * 1000
+    let acc = 0
+    return arranged.find((f) => (acc += f.delay) > at) || arranged[arranged.length - 1] || null
+  }, [zoomSel, arranged])
+  const aimSrc = useMemo(() => aimFrame?.canvas.toDataURL('image/jpeg', 0.8), [aimFrame])
+  const updateZoom = (patch) => setZooms((list) => list.map((z) => (z.id === zoomId ? { ...z, ...patch } : z)))
 
   function outputSize(srcW, srcH) {
     let w = Math.round(o.width || srcW)
@@ -163,7 +178,15 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
           const fitted = fitInto(d, size.w, size.h)
           if (o.burnCaptions && items[i].caption)
             drawLabel(fitted.getContext('2d'), items[i].caption, { position: 'bottom-right', size: Math.max(10, Math.round(size.w / 28)) })
-          list.push({ id: uid(), canvas: fitted, delay: items[i].delay || Math.round(1000 / o.fps), label: formatClock(items[i].time) })
+          list.push({
+            id: uid(),
+            canvas: fitted,
+            // Kept so zooms can re-render from the full-resolution frame
+            blob: items[i].blob,
+            note: o.burnCaptions ? items[i].caption : '',
+            delay: items[i].delay || Math.round(1000 / o.fps),
+            label: formatClock(items[i].time),
+          })
           d.close?.()
           setStatus({ busy: true, p: (i + 1) / items.length, label: `Loading ${i + 1}/${items.length}` })
         }
@@ -177,8 +200,31 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
     }
   }
 
-  /** Produce final canvases: crossfades, caption, watermark, optional downscale. */
-  function* finalFrames(scale = 1) {
+  /** Draw one frame at w×h with the zooms that apply t seconds into the animation. */
+  async function paintFrame(ctx, f, t, w, h) {
+    const r = zoomRect(zooms, t)
+    if (r.w > 0.9999) return ctx.drawImage(f.canvas, 0, 0, w, h)
+    let src = f.canvas
+    if (f.blob) {
+      const d = await blobToDrawable(f.blob)
+      // Re-fit the original large enough that the zoomed area stays sharp
+      const k = Math.max(1, Math.min(1 / r.w, d.width / f.canvas.width, 4))
+      src = fitInto(d, Math.round(f.canvas.width * k), Math.round(f.canvas.height * k))
+      if (f.note) drawLabel(src.getContext('2d'), f.note, { position: 'bottom-right', size: Math.max(10, Math.round(src.width / 28)) })
+      d.close?.()
+    }
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(src, r.x * src.width, r.y * src.height, r.w * src.width, r.h * src.height, 0, 0, w, h)
+  }
+
+  async function collectFrames(scale) {
+    const all = []
+    for await (const f of finalFrames(scale)) all.push(f)
+    return all
+  }
+
+  /** Produce final canvases: zooms, crossfades, caption, watermark, optional downscale. */
+  async function* finalFrames(scale = 1) {
     const w = Math.max(2, Math.round(outW * scale)),
       h = Math.max(2, Math.round(outH * scale))
     const make = () => {
@@ -221,20 +267,27 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
       return c
     }
     let idx = 0
+    let ms = 0
     for (let i = 0; i < arranged.length; i++) {
       const f = arranged[i]
       const c = make()
-      c.getContext('2d').drawImage(f.canvas, 0, 0, w, h)
+      await paintFrame(c.getContext('2d'), f, ms / 1000, w, h)
       yield { canvas: decorate(c, idx++), delay: f.delay }
+      ms += f.delay
       const next = arranged[i + 1]
       if (next && o.crossfade > 0) {
         for (let k = 1; k <= o.crossfade; k++) {
           const m = make()
           const ctx = m.getContext('2d')
-          ctx.drawImage(f.canvas, 0, 0, w, h)
+          const delay = Math.max(20, Math.round(f.delay / (o.crossfade + 1)))
+          await paintFrame(ctx, f, ms / 1000, w, h)
+          const over = make()
+          await paintFrame(over.getContext('2d'), next, ms / 1000, w, h)
           ctx.globalAlpha = k / (o.crossfade + 1)
-          ctx.drawImage(next.canvas, 0, 0, w, h)
-          yield { canvas: decorate(m, idx++), delay: Math.max(20, Math.round(f.delay / (o.crossfade + 1))) }
+          ctx.drawImage(over, 0, 0)
+          ctx.globalAlpha = 1
+          yield { canvas: decorate(m, idx++), delay }
+          ms += delay
         }
       }
     }
@@ -273,7 +326,7 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
       })
       // Stream frames: ImageData buffers are transferred, so the main thread keeps no copies.
       ;(async () => {
-        for (const f of finalFrames(scale)) {
+        for await (const f of finalFrames(scale)) {
           if (cancelRef.current) {
             worker.terminate()
             return reject(new Error('Cancelled'))
@@ -283,7 +336,7 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
           await new Promise((r) => setTimeout(r))
         }
         worker.postMessage({ type: 'finish' })
-      })()
+      })().catch(reject)
     })
   }
 
@@ -300,7 +353,7 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
     const stopped = new Promise((r) => (rec.onstop = r))
     rec.start()
-    const all = [...finalFrames(1)]
+    const all = await collectFrames(1)
     const plays = loopsValue === 0 ? 1 : loopsValue
     let n = 0
     for (let p = 0; p < plays; p++) {
@@ -320,7 +373,7 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
   }
 
   async function encodeSprite() {
-    const all = [...finalFrames(1)]
+    const all = await collectFrames(1)
     const cols = Math.ceil(Math.sqrt(all.length))
     const rows = Math.ceil(all.length / cols)
     const sheet = document.createElement('canvas')
@@ -363,7 +416,7 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
         }
         if (target && blob.size > target) setWarn(`Could not get under ${o.targetMB} MB; try fewer frames or colors.`)
       } else if (o.format === 'apng') {
-        const all = [...finalFrames(1)]
+        const all = await collectFrames(1)
         blob = await encodeAPNG(
           all.map((f) => f.canvas),
           all.map((f) => f.delay),
@@ -657,6 +710,53 @@ export default function ExportPanel({ videoRef, captureCanvas, selected, range, 
               <input type="checkbox" checked={o.watermark} disabled={!settings.watermarkText} onChange={(e) => set({ watermark: e.target.checked })} /> Add
               watermark{settings.watermarkText ? ` (“${settings.watermarkText}”)` : ' (set it in Capture settings)'}
             </label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Zooms</legend>
+            <div className="row wrap gap-s">
+              <button
+                className="btn secondary sm"
+                disabled={!arranged.length}
+                onClick={() => {
+                  const z = newZoom(0, totalMs / 1000, { end: totalMs / 1000 })
+                  setZooms((list) => [...list, z])
+                  setZoomId(z.id)
+                }}
+              >
+                ＋ Add zoom
+              </button>
+              {zooms.map((z, i) => (
+                <button
+                  key={z.id}
+                  className={`btn secondary sm ${z.id === zoomId ? 'active' : ''}`}
+                  aria-pressed={z.id === zoomId}
+                  onClick={() => setZoomId(z.id === zoomId ? null : z.id)}
+                >
+                  Zoom {i + 1} · {z.scale.toFixed(1)}×
+                </button>
+              ))}
+            </div>
+            {!arranged.length && <small className="muted">Load frames first, then add a zoom.</small>}
+            {zoomSel && aimSrc && (
+              <>
+                <small className="muted">Drag a box on the frame to set the area, or click to move its centre.</small>
+                <ZoomPicker src={aimSrc} zoom={zoomSel} onChange={updateZoom} />
+                <ZoomFields zoom={zoomSel} duration={totalMs / 1000} onChange={updateZoom} />
+                <button
+                  className="btn secondary sm"
+                  onClick={() => {
+                    setZooms((list) => list.filter((z) => z.id !== zoomSel.id))
+                    setZoomId(null)
+                  }}
+                >
+                  Delete this zoom
+                </button>
+              </>
+            )}
+            {zooms.length > 0 && o.source === 'video' && (
+              <small className="muted">For the sharpest result on a video, add zooms in the Video step’s Zoom tab instead, then load frames.</small>
+            )}
           </fieldset>
 
           <fieldset>

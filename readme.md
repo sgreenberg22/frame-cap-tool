@@ -19,6 +19,7 @@ Live: https://frame-cap-tool.pages.dev
 **Video editing**
 
 - Split at the playhead (C), trim to or cut out an in/out range, reorder clips, per-clip speed (0.1×–8×) and volume
+- Zoom effects: timed push-ins aimed by dragging a box on the video, with easing, applied to the preview, captures, GIFs and video export
 - Titles and captions with timing, position and style; fade in/out for picture and sound
 - "Play the edit" preview that skips removed parts and follows clip order and speed
 - Frame-accurate export with WebCodecs: MP4 (H.264 + AAC) or WebM (VP9 + Opus), source size, 2× upscale or up to 4K, with color, crop, rotation, titles and audio baked in
@@ -41,7 +42,7 @@ Live: https://frame-cap-tool.pages.dev
 - Open files (picker, drag and drop, paste), URLs (CORS permitting), your camera or a screen share, and several videos at once in tabs
 - Frame-accurate stepping, HH:MM:SS:FF timecodes, jump-to (`1:23.5`, `f120`, timecodes), speed 0.05×–16× with pitch control
 - Timeline with hover thumbnails, clips, in/out range, A-B loop, named markers, captured-frame ticks and an audio waveform
-- Zoom/pan (Ctrl/⌘ + scroll, pinch), rotate/flip, crop region, black-bar trimming, fullscreen and picture-in-picture
+- Zoom/pan while playing or paused (on-video buttons, drag a box, Ctrl/⌘ + scroll, pinch), rotate/flip, crop region, black-bar trimming, fullscreen and picture-in-picture
 - Guides (thirds, grid, crosshair, safe areas), onion skin, pixel inspector, calibrated measuring, histogram and waveform scopes
 - Subtitles (.vtt/.srt) and a synced side-by-side compare video
 

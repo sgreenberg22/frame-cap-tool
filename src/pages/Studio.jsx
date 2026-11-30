@@ -7,6 +7,7 @@ import FullscreenBar from '../components/FullscreenBar'
 import FilterPanel from '../components/FilterPanel'
 import CapturePanel from '../components/CapturePanel'
 import ViewPanel from '../components/ViewPanel'
+import ZoomPanel from '../components/ZoomPanel'
 import VideoInfo from '../components/VideoInfo'
 import Scopes from '../components/Scopes'
 import Gallery from '../components/Gallery'
@@ -74,6 +75,7 @@ export default function Studio() {
   const [hold, setHold] = useState(false)
   const [overlays, setOverlays] = useState(() => ls.get('fc.overlays', { thirds: false, grid: 0, crosshair: false, safe: false }))
   const [roi, setRoi] = useState(null)
+  const [zoomId, setZoomId] = useState(null)
   const [tool, setTool] = useState('none')
   const [isFs, setIsFs] = useState(false)
   const [rotate, setRotate] = useState(0)
@@ -462,6 +464,23 @@ export default function Studio() {
   const edit = useMemo(() => edits[activeId] || {}, [edits, activeId])
   const setEdit = useCallback((upd) => setEdits((all) => ({ ...all, [activeId]: typeof upd === 'function' ? upd(all[activeId] || {}) : upd })), [activeId])
   const editClips = edit.clips && isEdited(edit.clips, duration) ? edit.clips : null
+  const zooms = useMemo(() => (live ? [] : edit.zooms || []), [edit.zooms, live])
+  const setZooms = useCallback((upd) => setEdit((e) => ({ ...e, zooms: typeof upd === 'function' ? upd(e.zooms || []) : upd })), [setEdit])
+  const selectedZoom = zooms.find((z) => z.id === zoomId) || null
+  const setPicking = useCallback(
+    (on) => {
+      if (on) {
+        playerRef.current?.video?.()?.pause()
+        playerRef.current?.resetView()
+        setTool('zoomfx')
+      } else setTool((t) => (t === 'zoomfx' ? 'none' : t))
+    },
+    [setTool],
+  )
+  // Aiming only makes sense while the Zoom panel is open on a selected zoom
+  useEffect(() => {
+    if (tool === 'zoomfx' && (panel !== 'zoom' || !selectedZoom)) setTool('none')
+  }, [tool, panel, selectedZoom])
   const splitHere = useCallback(() => {
     if (!duration || live) return
     setEdit((e) => ({ ...e, clips: splitAt(e.clips || defaultClips(duration), nowTime()) }))
@@ -517,6 +536,7 @@ export default function Studio() {
         bake: s.bakeFilters,
         lut,
         roi,
+        zooms,
         rotate,
         flipH,
         flipV,
@@ -533,7 +553,7 @@ export default function Studio() {
         ...extra,
       })
     },
-    [settings, filters, lut, roi, rotate, flipH, flipV],
+    [settings, filters, lut, roi, zooms, rotate, flipH, flipV],
   )
 
   const feedback = useCallback(() => {
@@ -1083,6 +1103,18 @@ export default function Studio() {
         playerRef.current?.resetView()
         return handled()
       }
+      if (k === '+' || k === '=') {
+        playerRef.current?.zoomBy(1.5)
+        return handled()
+      }
+      if (k === '-' || k === '_') {
+        playerRef.current?.zoomBy(1 / 1.5)
+        return handled()
+      }
+      if (k === 'z' || k === 'Z') {
+        setTool((t) => (t === 'zoombox' ? 'none' : 'zoombox'))
+        return handled()
+      }
       if (k === 'Escape' && tool !== 'none') {
         setTool('none')
         return handled()
@@ -1131,6 +1163,7 @@ export default function Studio() {
 
   const panelTabs = [
     ['edit', 'Cut & edit'],
+    ['zoom', 'Zoom'],
     ['filters', 'Color'],
     ['capture', 'Capture'],
     ['view', 'View & tools'],
@@ -1299,6 +1332,9 @@ export default function Studio() {
                   onVideoError={onVideoError}
                   flashKey={flashKey}
                   titles={shownTitles}
+                  zooms={zooms}
+                  zoomEdit={selectedZoom}
+                  onZoomPick={(patch) => setZooms((list) => list.map((z) => (z.id === zoomId ? { ...z, ...patch } : z)))}
                 />
               </ErrorBoundary>
               {isFs && source && (
@@ -1412,6 +1448,7 @@ export default function Studio() {
                   onMarkerClick={(m) => seek(m.time)}
                   clips={editClips}
                   titles={edit.titles}
+                  zooms={zooms}
                 />
                 {sourceMarkers.length > 0 && (
                   <div className="markers" aria-label="Markers">
@@ -1566,6 +1603,26 @@ export default function Studio() {
                   live={live}
                   getPeaks={getPeaks}
                   scanScenes={scanScenes}
+                />
+              )}
+              {panel === 'zoom' && (
+                <ZoomPanel
+                  zooms={zooms}
+                  setZooms={setZooms}
+                  selectedId={zoomId}
+                  setSelectedId={setZoomId}
+                  time={time}
+                  duration={duration}
+                  picking={tool === 'zoomfx'}
+                  setPicking={setPicking}
+                  onSeek={seek}
+                  onFromView={() => {
+                    const region = playerRef.current?.viewRegion?.()
+                    if (region) playerRef.current.resetView()
+                    else toast('Zoom into the video first, then use the current view', { kind: 'warn' })
+                    return region
+                  }}
+                  disabled={!source || !duration || live}
                 />
               )}
               {panel === 'exportVideo' && (

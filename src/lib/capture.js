@@ -2,6 +2,7 @@
 import { createRenderer, supportsWebGL2 } from './gl'
 import { applyFiltersToImageData, isDefaultFilters } from './filters'
 import { formatClock } from './timecode'
+import { zoomRect } from './zoom'
 
 let captureRenderer = null
 function getCaptureRenderer() {
@@ -93,7 +94,7 @@ export function drawLabel(ctx, text, { position = 'bottom-right', size = 24, col
 
 /**
  * Full capture pipeline.
- * opts: { filters, bake, lut, roi:{x,y,w,h} normalized, rotate:0|90|180|270, flipH, flipV,
+ * opts: { filters, bake, lut, roi:{x,y,w,h} normalized, zooms, rotate:0|90|180|270, flipH, flipV,
  *         scale, maxWidth, time, burn:{...}, watermark:{text,opacity,position}, caption }
  */
 export function renderCapture(src, opts = {}) {
@@ -118,13 +119,21 @@ export function renderCapture(src, opts = {}) {
   const out = make2d(ow, oh)
   const ctx = out.getContext('2d')
   ctx.imageSmoothingQuality = 'high'
+  // Zoom effects narrow the area sampled; the output keeps the size it has without them.
+  // Left unrounded so a moving zoom doesn't jitter by whole pixels.
+  let from = { x: sx, y: sy, w: sw, h: sh }
+  if (opts.zooms?.length) {
+    const area = { x: sx / base.width, y: sy / base.height, w: sw / base.width, h: sh / base.height }
+    const z = zoomRect(opts.zooms, opts.time || 0, area)
+    from = { x: z.x * base.width, y: z.y * base.height, w: z.w * base.width, h: z.h * base.height }
+  }
   ctx.save()
   ctx.translate(ow / 2, oh / 2)
   ctx.rotate((rot * Math.PI) / 180)
   ctx.scale(opts.flipH ? -1 : 1, opts.flipV ? -1 : 1)
   const dw = sw * scale,
     dh = sh * scale
-  ctx.drawImage(base, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh)
+  ctx.drawImage(base, from.x, from.y, from.w, from.h, -dw / 2, -dh / 2, dw, dh)
   ctx.restore()
   const unit = Math.max(ow, oh) / 1280
   if (opts.burn?.enabled) {

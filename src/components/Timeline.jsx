@@ -2,7 +2,22 @@ import React, { useEffect, useRef, useState } from 'react'
 import { formatClock, formatTimecode } from '../lib/timecode'
 
 /** Custom scrubber with in/out range, markers, captured-shot ticks, waveform and hover thumbnails. */
-export default function Timeline({ duration, time, fps, inPoint, outPoint, markers, shotTimes, peaks, onSeek, previewSrc, onMarkerClick, clips, titles }) {
+export default function Timeline({
+  duration,
+  time,
+  fps,
+  inPoint,
+  outPoint,
+  markers,
+  shotTimes,
+  peaks,
+  onSeek,
+  previewSrc,
+  onMarkerClick,
+  clips,
+  titles,
+  zooms,
+}) {
   const barRef = useRef(null)
   const waveRef = useRef(null)
   const thumbVideo = useRef(null)
@@ -136,6 +151,14 @@ export default function Timeline({ duration, time, fps, inPoint, outPoint, marke
             className="tl-title"
             style={{ left: pct(tt.start), width: dur ? `${((tt.end - tt.start) / dur) * 100}%` : 0 }}
             title={`Title: ${tt.text}`}
+          />
+        ))}
+        {(zooms || []).map((z) => (
+          <div
+            key={z.id}
+            className="tl-zoom"
+            style={{ left: pct(z.start), width: dur ? `${((z.end - z.start) / dur) * 100}%` : 0 }}
+            title={`Zoom ${z.scale.toFixed(1)}×`}
           />
         ))}
         <div className="tl-fill" style={{ width: pct(time) }} />

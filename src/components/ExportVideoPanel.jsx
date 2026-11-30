@@ -92,7 +92,7 @@ export default function ExportVideoPanel({ videoRef, source, edit, duration, fps
           setStatus({ ...s, eta: s.p > 0.02 ? (el2 / s.p) * (1 - s.p) : null })
         },
         renderFrame: (vid, time) => {
-          const c = captureCanvas(vid, { burn: { enabled: false }, filters: exportFilters })
+          const c = captureCanvas(vid, { burn: { enabled: false }, filters: exportFilters, time })
           if (edit.titles?.length) drawTitles(c.getContext('2d'), edit.titles, time)
           return c
         },
@@ -130,7 +130,7 @@ export default function ExportVideoPanel({ videoRef, source, edit, duration, fps
   return (
     <div className="stack">
       <p className="muted small">
-        Exports your cuts, clip order and speed, color, crop/rotation, titles and fades as a new video file.{' '}
+        Exports your cuts, clip order and speed, color, crop/rotation, zooms, titles and fades as a new video file.{' '}
         {v?.videoWidth ? `${clips.length} clip${clips.length === 1 ? '' : 's'} · ${formatClock(total)} · ${frames} frames.` : ''}
       </p>
       <div className="field">

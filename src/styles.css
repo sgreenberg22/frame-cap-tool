@@ -1235,17 +1235,6 @@ meter {
   border: 1px solid #fff;
   display: inline-block;
 }
-.zoom-chip {
-  position: absolute;
-  right: 8px;
-  top: 8px;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  pointer-events: none;
-}
 .empty-state {
   position: absolute;
   inset: 0;
@@ -3378,4 +3367,140 @@ meter {
   position: absolute;
   top: 4px;
   left: 4px;
+}
+
+/* Zoom: effects, view controls and area pickers */
+.frame .fx {
+  position: absolute;
+  inset: 0;
+}
+.view-zoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.6);
+  cursor: default;
+}
+.view-zoom button {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.view-zoom button.level {
+  min-width: 52px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.view-zoom button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+.view-zoom button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.view-zoom button.on {
+  background: var(--accent);
+  color: #111;
+}
+.player-wrap:fullscreen .view-zoom {
+  top: 64px;
+}
+.zoom-marquee {
+  position: absolute;
+  z-index: 3;
+  border: 2px dashed var(--accent);
+  background: rgba(255, 138, 61, 0.15);
+  pointer-events: none;
+}
+.overlay .zoom-aim {
+  fill: rgba(255, 138, 61, 0.15);
+  stroke: var(--accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.tl-zoom {
+  position: absolute;
+  top: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: #3ba7ff;
+  pointer-events: none;
+}
+fieldset.plain {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.zoom-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.zoom-list li {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.zoom-item {
+  flex: 1;
+  min-height: 36px;
+  text-align: left;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.zoom-list li.on .zoom-item {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.zoom-picker {
+  position: relative;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.zoom-picker img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  pointer-events: none;
+}
+.zoom-box {
+  position: absolute;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  .view-zoom {
+    top: 4px;
+    right: 4px;
+    padding: 2px;
+  }
+  .view-zoom button {
+    min-width: 28px;
+    height: 28px;
+  }
+  .view-zoom button.level {
+    min-width: 42px;
+    font-size: 11px;
+  }
 }

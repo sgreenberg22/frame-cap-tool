@@ -30,8 +30,10 @@ export const SHORTCUTS = [
     [
       ['H (hold)', 'Show the original, unfiltered frame'],
       ['G', 'Toggle rule-of-thirds guide'],
+      ['Z', 'Zoom to an area (drag a box)'],
+      ['+ / -', 'Zoom the view in / out'],
       ['0', 'Reset zoom and pan'],
-      ['Ctrl/⌘ + scroll', 'Zoom the video'],
+      ['Ctrl/⌘ + scroll', 'Zoom at the pointer (plain scroll once zoomed)'],
       ['1 / 2 / 3', 'Switch to Video / Frames / Animate'],
       ['Ctrl/⌘ + K', 'Command palette'],
       ['?', 'Show this help'],
